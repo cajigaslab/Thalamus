@@ -1,0 +1,30 @@
+# TEMPORARY: checks the LLVM 22 fix on this branch only.
+# It copies the Windows build steps of build-and-release.yml, without the
+# version bump, the pushes and the uploads. Remove before merge.
+name: Windows fix check (temporary)
+
+on:
+  push:
+    branches: [claude/project-thread-qpvjhe]
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+    - run: choco install curl
+    - name: Prepare
+      run: python prepare.py
+    - name: Build
+      shell: cmd
+      run: |
+        call "C:\\Program Files\\Microsoft Visual Studio\\18\\Enterprise\\VC\\Auxiliary\\Build\\vcvars64.bat"
+
+        mklink /j D:\LLVM "C:\Program Files\LLVM"
+        set PATH=D:\LLVM\bin;%PATH%
+        where clang
+        clang --version
+        python -m build -n -w -Crelease -Cdotnet -Cci
