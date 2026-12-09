@@ -27,6 +27,14 @@ def is_up_to_date(command: str, regex, required_version):
   print(command, output, version_match, version)
   return version, version >= required_version
 
+def extract_zip(archive, destination):
+  # Python's zipfile instead of PowerShell's Expand-Archive: on the GitHub
+  # Windows image since Nov 23 2026, Expand-Archive run from a pwsh step fails
+  # ("Cannot find an overload for ExtractToDirectory") but exits with 0, so
+  # the tool was silently missing.
+  with zipfile.ZipFile(archive) as zip_file:
+    zip_file.extractall(destination)
+
 UNHANDLED_EXCEPTION = None
 
 async def grab_exception(routine):
@@ -105,19 +113,19 @@ def main():
       new_path.append(destination)
       if not (pathlib.Path(destination) / 'nasm.exe').exists():
         download('https://www.nasm.us/pub/nasm/releasebuilds/2.15.05/win64/nasm-2.15.05-win64.zip')
-        subprocess.check_call(['powershell', '-Command', 'Expand-Archive -DestinationPath ' + os.environ['USERPROFILE'] + ' nasm-2.15.05-win64.zip'])
+        extract_zip('nasm-2.15.05-win64.zip', os.environ['USERPROFILE'])
 
     #clang
-    _, clang_is_current = is_up_to_date('clang++', r'clang version (\d+).(\d+).(\d+)', (21, 0, 0))
+    _, clang_is_current = is_up_to_date('clang++', r'clang version (\d+).(\d+).(\d+)', (22, 0, 0))
     if not clang_is_current:
       destination = 'C:\\Program Files\\LLVM\\bin'
       new_path.append(destination)
       expected_clang = pathlib.Path(destination) / 'clang.exe'
       print(f'{expected_clang} exists: {expected_clang.exists()}')
-      _, clang_is_current = is_up_to_date(str(expected_clang), r'clang version (\d+).(\d+).(\d+)', (21, 0, 0))
+      _, clang_is_current = is_up_to_date(str(expected_clang), r'clang version (\d+).(\d+).(\d+)', (22, 0, 0))
       if not clang_is_current:
-        download('https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/LLVM-21.1.8-win64.exe')
-        subprocess.check_call(['LLVM-21.1.8-win64.exe', '/S'])
+        download('https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-win64.exe')
+        subprocess.check_call(['LLVM-22.1.8-win64.exe', '/S'])
 
     #pkg-config
     pkg_config_which = shutil.which('pkg-config')
@@ -126,7 +134,7 @@ def main():
       new_path.append(destination)
       if not (pathlib.Path(destination) / 'pkg-config.exe').exists():
         download('https://zenlayer.dl.sourceforge.net/project/pkgconfiglite/0.28-1/pkg-config-lite-0.28-1_bin-win32.zip')
-        subprocess.check_call(['powershell', '-Command', 'Expand-Archive -DestinationPath ' + os.environ['USERPROFILE'] + ' pkg-config-lite-0.28-1_bin-win32.zip'])
+        extract_zip('pkg-config-lite-0.28-1_bin-win32.zip', os.environ['USERPROFILE'])
 
     #cmake
     if not shutil.which('cmake'):
@@ -134,7 +142,7 @@ def main():
       new_path.append(destination)
       if not (pathlib.Path(destination) / 'cmake.exe').exists():
         download(f'https://github.com/Kitware/CMake/releases/download/v{CMAKE_VERSION}/cmake-{CMAKE_VERSION}-windows-x86_64.zip')
-        subprocess.check_call(['powershell', '-Command', 'Expand-Archive -DestinationPath ' + os.environ['USERPROFILE'] + f' cmake-{CMAKE_VERSION}-windows-x86_64.zip'])
+        extract_zip(f'cmake-{CMAKE_VERSION}-windows-x86_64.zip', os.environ['USERPROFILE'])
     
     if new_path:
       if 'GITHUB_PATH' in os.environ:

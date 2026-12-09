@@ -47,6 +47,10 @@ if(WIN32)
   list(GET BOOST_COMPILER_VERSION 0 BOOST_MAJOR_COMPILER_VERSION)
   set(BOOST_VC_TOOLSET clangw${BOOST_MAJOR_COMPILER_VERSION})
   set(BOOST_TOOLSET toolset=clang-win)
+  # Clang 22 makes -Wincompatible-pointer-types an error by default. Boost
+  # 1.86's container/src/dlmalloc_2_8_6.c passes int* to the Windows
+  # Interlocked* functions (volatile long*), which clang 21 only warned about.
+  set(BOOST_CFLAGS "cflags=-Wno-error=incompatible-pointer-types")
 
   message("USING TOOLSET ${BOOST_VC_TOOLSET}")
 
