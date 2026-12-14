@@ -1,5 +1,7 @@
 #include <thalamus/tracing.hpp>
 #include <algorithm>
+#include <cstdlib>
+#include <deque>
 #ifdef __clang__
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Weverything"
@@ -278,8 +280,24 @@ struct Service::Impl {
       std::mutex connection_mutex;
       std::mutex response_mutex;
       std::condition_variable cond;
-      auto response_ready = false;
-      ::thalamus_grpc::AnalogResponse out_response;
+      // Per-subscriber FIFO between the node's ready signal (producer) and
+      // this RPC thread (consumer, blocked in writer() under gRPC flow
+      // control). This used to be a single-slot mailbox filled with
+      // std::swap, so a client that fell behind by even one block had its
+      // unsent block silently overwritten. Now blocks queue up to
+      // max_queue (default 1024 ~= 4.4 s at 30 kHz/128-sample blocks; env
+      // THALAMUS_ANALOG_QUEUE overrides); only past that is the oldest
+      // dropped, and every drop is counted and logged.
+      static const size_t max_queue = [] {
+        auto env = std::getenv("THALAMUS_ANALOG_QUEUE");
+        auto v = env ? std::strtoull(env, nullptr, 10) : 0ull;
+        return v > 0 ? size_t(v) : size_t(1024);
+      }();
+      std::deque<::thalamus_grpc::AnalogResponse> out_queue;
+      size_t dropped_total = 0;
+      size_t dropped_logged = 0;
+      size_t max_depth = 0;
+      auto last_drop_log = std::chrono::steady_clock::now() - 10s;
 
       bool channels_changed = true;
       using channels_changed_signal_type = decltype(node->channels_changed);
@@ -380,8 +398,12 @@ struct Service::Impl {
             }
 
             std::lock_guard<std::mutex> lock3(response_mutex);
-            response_ready = true;
-            std::swap(response, out_response);
+            if (out_queue.size() >= max_queue) {
+              out_queue.pop_front();
+              ++dropped_total;
+            }
+            out_queue.push_back(std::move(response));
+            max_depth = std::max(max_depth, out_queue.size());
             cond.notify_one();
             //writer(response, ::grpc::WriteOptions());
           }));
@@ -395,17 +417,52 @@ struct Service::Impl {
           writer(response, options);
           return ::grpc::Status::OK;
         }
-        thalamus_grpc::AnalogResponse local_response;
+        std::deque<thalamus_grpc::AnalogResponse> local_queue;
+        size_t new_drops = 0;
+        size_t depth = 0;
         {
           std::unique_lock<std::mutex> lock2(response_mutex);
-          cond.wait_for(lock2, 1s, [&]{ return response_ready; });
-          response_ready = false;
-          std::swap(local_response, out_response);
+          cond.wait_for(lock2, 1s, [&]{ return !out_queue.empty(); });
+          std::swap(local_queue, out_queue);
+          auto now = std::chrono::steady_clock::now();
+          if (dropped_total != dropped_logged && now - last_drop_log >= 1s) {
+            new_drops = dropped_total - dropped_logged;
+            dropped_logged = dropped_total;
+            depth = max_depth;
+            last_drop_log = now;
+          }
         }
-        writer(local_response, ::grpc::WriteOptions());
+        if (new_drops) {
+          THALAMUS_LOG(warning)
+              << "analog stream '" << request->node().name()
+              << "': subscriber too slow, dropped " << new_drops
+              << " blocks (total " << dropped_logged << ", queue limit "
+              << max_queue << ", max depth " << depth << ")";
+        }
+        if (local_queue.empty()) {
+          // 1 s idle heartbeat, unchanged from the single-slot version.
+          writer(local_queue.emplace_back(), ::grpc::WriteOptions());
+          continue;
+        }
+        auto write_ok = true;
+        for (auto &r : local_queue) {
+          if (!writer(r, ::grpc::WriteOptions())) {
+            write_ok = false;
+            break;
+          }
+        }
+        if (!write_ok) {
+          break;
+        }
       }
       channels_connection.disconnect();
       connection.disconnect();
+      {
+        std::lock_guard<std::mutex> lock3(response_mutex);
+        THALAMUS_LOG(info) << "analog stream '" << request->node().name()
+                           << "' closed: max queue depth " << max_depth
+                           << ", dropped " << dropped_total;
+      }
       std::lock_guard<std::mutex> lock(connection_mutex);
       std::this_thread::sleep_for(1s);
     }

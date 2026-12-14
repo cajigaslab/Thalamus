@@ -98,6 +98,7 @@ async def run_soak(args, stub):
              drift_ms, total_anomalies, total_nan_packets, total_bad_shape), flush=True)
 
   stream_iter = stream.__aiter__()
+  last_ts, ts_gaps, ts_lost = None, 0, 0
   try:
     while True:
       try:
@@ -128,6 +129,18 @@ async def run_soak(args, stub):
       n_samples = max(sizes) if sizes else 0
       if bad_shape:
         total_bad_shape += 1
+
+      # Exact loss check when the RHX 'timestamp' channel is subscribed: each
+      # frame's timestamp is the source sample index, so any discontinuity
+      # between packets is lost (or duplicated) data, not just jitter.
+      ts = by_name.get('timestamp')
+      if ts is not None and ts.size:
+        if last_ts is not None and int(ts[0]) != last_ts + 1:
+          ts_gaps += 1
+          ts_lost += int(ts[0]) - last_ts - 1
+          print('[soak] timestamp gap: %d -> %d (%+d samples)'
+                % (last_ts, int(ts[0]), int(ts[0]) - last_ts - 1), flush=True)
+        last_ts = int(ts[-1])
 
       if fs is None and n_samples:
         iv = message.sample_intervals[0] if message.sample_intervals else 0
@@ -194,9 +207,11 @@ async def run_soak(args, stub):
            total_nan_packets, total_bad_shape))
   print('[soak] throughput: %.1f KB/s  (%d bytes total)'
         % (total_bytes / max(total_dt, 1e-9) / 1024.0, total_bytes))
+  if last_ts is not None:
+    print('[soak] timestamp gaps=%d  samples lost=%d' % (ts_gaps, ts_lost))
   if args.csv:
     print('[soak] per-packet detail: %s' % args.csv)
-  ok = total_anomalies == 0 and total_bad_shape == 0 and total_nan_packets == 0
+  ok = ts_gaps == 0 and total_anomalies == 0 and total_bad_shape == 0 and total_nan_packets == 0
   print('[soak] result: %s' % ('CLEAN' if ok else 'ANOMALIES DETECTED -- inspect the CSV'))
   return ok
 

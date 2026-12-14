@@ -12,6 +12,9 @@ and what's still open. The detailed docs it links to have the full picture.
 | `closed_loop_decoder.md` | `neural_decoder.py`: injection contract, pipeline, CLI, latency budget, ggml plan |
 | `joystick_control_modes.md` | `direct` / `cumulative` / `blend` math, and the case for velocity control under a decoder |
 | `phase0_safety_and_intan_baseline.md` | Phase 0 safety layer, INTAN soak-test tool, 5ch and 128ch streaming results |
+| `closed_loop_readiness_jester_testbed.md` | Readiness summary: what the Jester testbed confirmed for the closed-loop BMI, its limits, and the prioritized next steps |
+| `jester_velocity_decoder.md` | Continuous decoder on Jester: touch-data findings, synthetic reach kinematics, movement gate × velocity model, live replay results, analog-RPC per-client drop finding |
+| `jester_replay_testbed.md` | Pre-implant stand-in: Jester ECoG replayed through a fake RHX server into the real INTAN node (246 ch @ 30 kHz), plus an online 7-way reach-target classifier with ground-truth scoring |
 
 ## Architecture in one picture
 
@@ -106,6 +109,29 @@ The ~10 % "anomalous packets" figure in every run is that burst structure, not
 data loss. See `phase0_safety_and_intan_baseline.md` Part 3 for how to read
 these runs and what they don't prove.
 
+### Jester replay testbed (2026-12-07)
+- `neurosim/fake_rhx.py` speaks the RHX TCP protocol, so the unchanged C++ INTAN node
+  streams Jester 170830 (214 ECoG + 32 SC32 = 246 ch @ 30 kHz) as if live. The frame
+  timestamp is the source sample index, so predictions join exactly to ground truth.
+- `target_decoder.py` runs a 7-target classifier online (shared causal features with
+  offline training, plain-numpy model) and injects P(target) into `TargetDecoder`.
+  Offline, the held-out session reaches ~41–46% at movement (chance 14%); the delay period
+  is weak (~20%). A full live replay of rec021 matched offline accuracy at every lag
+  (41.2% vs 40.9% at ReachStart +300 ms). A 246-ch soak over 840 s had ≈0 net drift. Open:
+  11 blocks went missing at ~857 s, somewhere downstream of the server.
+  Details in `jester_replay_testbed.md`.
+- 2026-12-14: `velocity_decoder.py`, a movement gate × velocity model that drives `Decoder`
+  X/Y. Online = offline. Gate AUC 0.97, firing 50 ms before lift-off; direction weak (42°).
+  The ~857 s drop is explained: the analog RPC's single-slot per-client mailbox silently
+  overwrites when a client lags (0.7 % loss with 3 subscribers). See
+  `jester_velocity_decoder.md`.
+- 2026-12-14: **Analog RPC per-client drop fixed** (`src/grpc_impl.cpp`): a bounded
+  per-subscriber queue (1024 blocks, `THALAMUS_ANALOG_QUEUE`) with a logged drop counter.
+  A 30 min replay at 246 ch @ 30 kHz with 3 concurrent subscribers had **0 timestamp gaps in
+  every subscriber, 0 core drops**, and a peak backlog of ~100 blocks. `intan_soak_test.py`
+  now counts exact gaps from the RHX timestamp. The software side of the Phase 2 gate is
+  clean; the real-Intan soak remains.
+
 ## Open items (roughly in dependency order)
 
 **Safety (Phase 0 gate, required before a decoder runs with an animal):**
@@ -116,6 +142,9 @@ these runs and what they don't prove.
 3. Decide whether `step_free_play` needs the same sustained-fault abort.
 
 **INTAN streaming (Phase 2 gate: ~244 channels, zero dropped packets):**
+*Software path verified 2026-12-14: 246 ch @ 30 kHz, 3 subscribers, 30 min, 0 gaps (replay).
+Subscribe to `timestamp` and use the soak's exact gap count. Items 4–6 now only concern the
+real Intan hardware.*
 4. Run a 128 ch soak **at 20 kHz on the current build**. This separates the
    effect of the buffer fix from the 30 kHz switch (see Part 3).
 5. Explain the Sep 18 "neurobuild" 128 ch 20 kHz runs that lost ~75 %.
