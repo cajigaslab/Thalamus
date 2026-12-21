@@ -9,6 +9,13 @@ some patch versions contain only build/CI or internal changes and are omitted be
 
 ## 1.0.x
 
+### 1.0.70 — 2026-12-14
+- Windows source builds need Clang 22 or newer: the MSVC 14.52 STL (Visual Studio
+  2026 18.12) rejects older Clang.  `prepare.py` installs LLVM 22.1.8 when the Clang it
+  finds is older.
+- `prepare.py` extracts NASM, pkg-config-lite and CMake with Python instead of
+  PowerShell's `Expand-Archive`, which could fail silently and leave a tool missing.
+
 ### 1.0.65 — 2026-11-10
 - `thalamus.registry` gives up with a `TimeoutError` if it can't connect within
   `-t/--timeout` seconds (default 1) instead of waiting forever.
